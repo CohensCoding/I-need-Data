@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { DatasetResult, DatasetSource, SearchResponse } from "@/lib/types";
+import { searchGitHub } from "@/lib/sources/github";
 
 export const runtime = "nodejs";
 
@@ -10,77 +11,21 @@ function nowMs() {
   return Date.now();
 }
 
-function mockResults(query: string): DatasetResult[] {
-  const base: DatasetResult[] = [
-    {
-      id: "nba-player-stats",
-      source: "kaggle",
-      title: "NBA Player Stats (Seasons 2013–2024)",
-      description:
-        "Per-player box score and advanced stats by season. Useful for time-series modeling, player similarity, and trend analysis.",
-      url: "https://www.kaggle.com/datasets",
-      tags: ["sports", "nba", "stats", "time-series"],
-      lastUpdated: "2025-12-01",
-      size: "120k rows",
-      popularity: 0.82,
-    },
-    {
-      id: "cc-fraud-imbalanced",
-      source: "huggingface",
-      title: "Credit Card Fraud Detection (Imbalanced)",
-      description:
-        "A classic imbalanced classification dataset for fraud detection benchmarks. Includes anonymized features and labels.",
-      url: "https://huggingface.co/datasets",
-      tags: ["finance", "fraud", "classification", "imbalanced"],
-      lastUpdated: "2025-09-10",
-      size: "284k rows",
-      popularity: 0.76,
-    },
-    {
-      id: "awesome-public-datasets",
-      source: "github",
-      title: "Awesome Public Datasets",
-      description:
-        "A curated list of (mostly) free, high-quality public datasets organized by domain. Great starting point for discovery.",
-      url: "https://github.com/awesomedata/awesome-public-datasets",
-      tags: ["catalog", "links", "curated"],
-      lastUpdated: "2026-02-15",
-      popularity: 0.95,
-    },
-    {
-      id: "climate-data-gov",
-      source: "datagov",
-      title: "NOAA Climate Data",
-      description:
-        "Climate observations and derived products from NOAA. Useful for climate research, anomaly detection, and forecasting.",
-      url: "https://catalog.data.gov/dataset",
-      tags: ["government", "climate", "noaa"],
-      lastUpdated: "2026-01-05",
-    },
-    {
-      id: "zenodo-genomics",
-      source: "zenodo",
-      title: "Genomics Benchmark Datasets",
-      description:
-        "Research datasets and supplementary material for genomics benchmarks; includes metadata and citations.",
-      url: "https://zenodo.org/search",
-      tags: ["science", "genomics", "research"],
-      lastUpdated: "2025-11-20",
-    },
-  ];
-
+function scoreResults(query: string, results: DatasetResult[]) {
   const tokens = query
     .toLowerCase()
     .split(/\s+/g)
     .map((t) => t.trim())
     .filter((t) => t.length >= 3);
 
-  return base
+  return results
     .map((r) => {
       const hay = `${r.title} ${r.description} ${r.tags.join(" ")}`.toLowerCase();
       const overlap = tokens.filter((t) => hay.includes(t)).length;
-      const score = tokens.length ? overlap / tokens.length : 0;
-      return { ...r, relevanceScore: Math.min(1, Math.max(score, 0.15)) };
+      const keywordScore = tokens.length ? overlap / tokens.length : 0;
+      const popularity = r.popularity ?? 0;
+      const relevanceScore = Math.min(1, 0.75 * keywordScore + 0.25 * popularity);
+      return { ...r, relevanceScore };
     })
     .sort((a, b) => (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0));
 }
@@ -130,8 +75,48 @@ export async function POST(req: Request) {
       });
     }
 
-    const results = mockResults(trimmed);
     const sourceErrors: { source: DatasetSource; error: string }[] = [];
+
+    const searches: Array<{
+      source: DatasetSource;
+      run: () => Promise<DatasetResult[]>;
+    }> = [
+      { source: "github", run: () => searchGitHub(trimmed) },
+      // Other sources will be added next; keep fan-out shape stable.
+      { source: "kaggle", run: async () => [] },
+      { source: "huggingface", run: async () => [] },
+      { source: "datagov", run: async () => [] },
+      { source: "zenodo", run: async () => [] },
+    ];
+
+    const settled = await Promise.allSettled(
+      searches.map(async ({ source, run }) => {
+        try {
+          return { source, results: await run() };
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Unknown error";
+          throw new Error(`${source}: ${msg}`);
+        }
+      }),
+    );
+
+    const combined: DatasetResult[] = [];
+    for (const s of settled) {
+      if (s.status === "fulfilled") {
+        combined.push(...s.value.results);
+      } else {
+        // searchGitHub already returns [] on rate-limit/timeout; this is for unexpected failures.
+        const raw = s.reason instanceof Error ? s.reason.message : String(s.reason);
+        const match = raw.match(/^(kaggle|huggingface|github|datagov|zenodo):\s*(.*)$/);
+        if (match) {
+          sourceErrors.push({ source: match[1] as DatasetSource, error: match[2] });
+        } else {
+          sourceErrors.push({ source: "github", error: raw });
+        }
+      }
+    }
+
+    const results = scoreResults(trimmed, combined);
 
     const payload: SearchResponse = {
       query: trimmed,
