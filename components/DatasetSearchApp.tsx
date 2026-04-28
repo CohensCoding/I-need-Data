@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { DatasetResult, DatasetSource } from "@/lib/types";
+import type { DatasetResult, DatasetSource, SearchResponse } from "@/lib/types";
 import { SearchBar } from "@/components/SearchBar";
 import { SourceFilterChips } from "@/components/SourceFilterChips";
 import { ResultsList } from "@/components/ResultsList";
@@ -13,69 +13,6 @@ const ALL_SOURCES: DatasetSource[] = [
   "github",
   "datagov",
   "zenodo",
-];
-
-const MOCK_RESULTS: DatasetResult[] = [
-  {
-    id: "nba-player-stats",
-    source: "kaggle",
-    title: "NBA Player Stats (Seasons 2013–2024)",
-    description:
-      "Per-player box score and advanced stats by season. Useful for time-series modeling, player similarity, and trend analysis.",
-    url: "https://www.kaggle.com/datasets",
-    tags: ["sports", "nba", "stats", "time-series"],
-    lastUpdated: "2025-12-01",
-    size: "120k rows",
-    popularity: 0.82,
-    relevanceScore: 0.92,
-  },
-  {
-    id: "cc-fraud-imbalanced",
-    source: "huggingface",
-    title: "Credit Card Fraud Detection (Imbalanced)",
-    description:
-      "A classic imbalanced classification dataset for fraud detection benchmarks. Includes anonymized features and labels.",
-    url: "https://huggingface.co/datasets",
-    tags: ["finance", "fraud", "classification", "imbalanced"],
-    lastUpdated: "2025-09-10",
-    size: "284k rows",
-    popularity: 0.76,
-    relevanceScore: 0.88,
-  },
-  {
-    id: "awesome-public-datasets",
-    source: "github",
-    title: "Awesome Public Datasets",
-    description:
-      "A curated list of (mostly) free, high-quality public datasets organized by domain. Great starting point for discovery.",
-    url: "https://github.com/awesomedata/awesome-public-datasets",
-    tags: ["catalog", "links", "curated"],
-    lastUpdated: "2026-02-15",
-    popularity: 0.95,
-    relevanceScore: 0.71,
-  },
-  {
-    id: "climate-data-gov",
-    source: "datagov",
-    title: "NOAA Climate Data",
-    description:
-      "Climate observations and derived products from NOAA. Useful for climate research, anomaly detection, and forecasting.",
-    url: "https://catalog.data.gov/dataset",
-    tags: ["government", "climate", "noaa"],
-    lastUpdated: "2026-01-05",
-    relevanceScore: 0.63,
-  },
-  {
-    id: "zenodo-genomics",
-    source: "zenodo",
-    title: "Genomics Benchmark Datasets",
-    description:
-      "Research datasets and supplementary material for genomics benchmarks; includes metadata and citations.",
-    url: "https://zenodo.org/search",
-    tags: ["science", "genomics", "research"],
-    lastUpdated: "2025-11-20",
-    relevanceScore: 0.58,
-  },
 ];
 
 export function DatasetSearchApp() {
@@ -107,29 +44,37 @@ export function DatasetSearchApp() {
     });
   }
 
-  async function runMockSearch() {
+  async function runSearch() {
     const q = query.trim();
     if (!q) return;
 
     setLoading(true);
     setError(null);
 
-    await new Promise((r) => setTimeout(r, 450));
+    try {
+      const res = await fetch("/api/search", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: q }),
+      });
 
-    const tokens = q
-      .toLowerCase()
-      .split(/\s+/g)
-      .filter((t) => t.length >= 3);
+      const data: unknown = await res.json();
+      if (!res.ok) {
+        const msg =
+          typeof data === "object" && data && "error" in data
+            ? String((data as { error?: unknown }).error ?? "Request failed")
+            : "Request failed";
+        throw new Error(msg);
+      }
 
-    const scored = MOCK_RESULTS.map((r) => {
-      const hay = `${r.title} ${r.description} ${r.tags.join(" ")}`.toLowerCase();
-      const overlap = tokens.filter((t) => hay.includes(t)).length;
-      const score = tokens.length ? overlap / tokens.length : 0;
-      return { ...r, relevanceScore: Math.max(r.relevanceScore ?? 0, score) };
-    }).sort((a, b) => (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0));
-
-    setResults(scored);
-    setLoading(false);
+      const payload = data as SearchResponse;
+      setResults(payload.results ?? []);
+    } catch (e) {
+      setResults([]);
+      setError(e instanceof Error ? e.message : "Search failed.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -137,7 +82,7 @@ export function DatasetSearchApp() {
       <SearchBar
         query={query}
         onChange={setQuery}
-        onSubmit={runMockSearch}
+        onSubmit={runSearch}
         disabled={loading}
       />
 
